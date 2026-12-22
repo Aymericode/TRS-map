@@ -1,0 +1,115 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes"><title>Ma carte</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+html,body{margin:0;height:100%;font:16px "Avenir Next",system-ui,sans-serif}
+body{display:flex;flex-direction:column}#map{flex:1}
+#info{padding:10px 14px;padding-top:calc(10px + env(safe-area-inset-top));background:#14324a;color:#fff}
+#info.near{background:#8a5200}#info.in{background:#b3122f;font-weight:700}
+nav{display:flex;flex-wrap:wrap;gap:6px;padding:8px;padding-bottom:calc(8px + env(safe-area-inset-bottom))}
+button{flex:1;min-height:44px;border:1px solid #14324a;border-radius:8px;background:#fff;color:#14324a;font:inherit}
+button.on{background:#14324a;color:#fff}
+</style></head><body>
+<div id="info">Touchez « Démarrer » pour suivre votre position.</div><div id="map"></div>
+<nav><button id="go">Démarrer</button><button id="circle">Point</button><button id="poly">Secteur</button>
+<button id="dest">Aller à</button><button id="stop">Fin du trajet</button><button id="mode">À pied</button>
+<button id="key">Clé</button><button id="save">Sauvegarde</button></nav>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+const store=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{alert("Enregistrement impossible sur cet appareil.")}};
+let zones=load("zones",[]),key=load("key",""),profile="foot-walking";
+let tool=null,draft=[],pos=null,target=null,route=null,steps=[],off=0,last=0,audio,msg="",level=0,trip=0;
+const map=L.map("map").setView([46.6,2.4],6);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:"© OpenStreetMap"}).addTo(map);
+const layer=L.layerGroup().addTo(map),draftLine=L.polyline([],{dashArray:"6"}).addTo(map);
+let me,line;
+
+// géométrie en mètres autour d'une latitude donnée
+const xy=(p,o)=>[(p[1]-o[1])*111320*Math.cos(o[0]*Math.PI/180),(p[0]-o[0])*110540];
+function segDist(p,a,b){const A=xy(a,p),B=xy(b,p),dx=B[0]-A[0],dy=B[1]-A[1];
+ const t=Math.max(0,Math.min(1,-(A[0]*dx+A[1]*dy)/(dx*dx+dy*dy||1)));return Math.hypot(A[0]+t*dx,A[1]+t*dy)}
+function dist(p,z){
+ if(z.c)return Math.max(0,Math.hypot(...xy(p,z.c))-z.r);
+ let inside=false,d=Infinity;
+ z.ring.forEach((a,i)=>{const b=z.ring[(i+1)%z.ring.length];d=Math.min(d,segDist(p,a,b));
+  if((a[0]>p[0])!=(b[0]>p[0])&&p[1]<(b[1]-a[1])*(p[0]-a[0])/(b[0]-a[0])+a[1])inside=!inside});
+ return inside?0:d}
+
+function draw(){layer.clearLayers();zones.forEach(z=>{
+ const o={color:z.ok?"#d98200":"#c6283d",fillOpacity:z.state==2?.55:.25};
+ const s=z.c?L.circle(z.c,{...o,radius:z.r}):L.polygon(z.ring,o);
+ s.addTo(layer).on("click",e=>{if(tool){map.fire("click",e);return}L.DomEvent.stop(e);menu(z,e.latlng)})})}
+function menu(z,at){const box=document.createElement("div"),h=document.createElement("b");h.textContent=z.name;box.append(h);
+ const add=(t,f)=>{const b=document.createElement("button");b.textContent=t;b.style.display="block";b.style.width="100%";b.onclick=()=>{f();map.closePopup();store("zones",zones);draw();if(target)calc()};box.append(b)};
+ add(z.ok?"Interdire à nouveau":"Autoriser cette fois",()=>{z.ok=!z.ok;z.state=0});
+ add("Changer la marge",()=>{const v=prompt("Marge d'alerte en mètres (vide = selon la vitesse)",z.m??"");if(v!==null)z.m=v.trim()===""?null:Math.max(0,+v||0)});
+ add("Supprimer",()=>{if(confirm("Supprimer « "+z.name+" » ?"))zones=zones.filter(x=>x!==z)});
+ L.popup().setLatLng(at).setContent(box).openOn(map)}
+
+function pick(t){tool=tool==t?null:t;draft=[];draftLine.setLatLngs([]);
+ ["circle","poly","dest"].forEach(i=>$(i).classList.toggle("on",i==tool));$("poly").textContent="Secteur"}
+function addZone(z){z.name=prompt("Nom de la zone","Zone "+(zones.length+1));if(!z.name)return;zones.push(z);store("zones",zones);draw();if(target)calc()}
+$("circle").onclick=()=>pick("circle");
+$("dest").onclick=()=>pick("dest");
+$("poly").onclick=()=>{if(tool=="poly"&&draft.length>2){const ring=draft;pick(null);addZone({ring})}else pick("poly")};
+map.on("click",e=>{const p=[e.latlng.lat,e.latlng.lng];
+ if(tool=="circle"){const r=+prompt("Rayon de la zone interdite (mètres)","40");pick(null);if(r>0)addZone({c:p,r})}
+ else if(tool=="poly"){draft.push(p);draftLine.setLatLngs(draft);$("poly").textContent=draft.length>2?"Terminer":"Secteur"}
+ else if(tool=="dest"){target=p;pick(null);calc()}});
+
+function beep(n,f){if(!audio)return;for(let i=0;i<n;i++){const o=audio.createOscillator(),t=audio.currentTime+i*.35;o.frequency.value=f;o.connect(audio.destination);o.start(t);o.stop(t+.2)}}
+function show(){const el=$("info");el.className=level==2?"in":level==1?"near":"";el.textContent=msg||"Suivi actif."}
+
+function check(speed,acc){
+ if(acc>80){msg="Signal GPS imprécis ("+Math.round(acc)+" m) : alertes en pause.";level=1;return show()}
+ let worst=0,text="",changed=false;
+ zones.forEach(z=>{const d=dist(pos,z),m=z.ok?0:z.m??Math.max(30,speed*60),was=z.state||0;
+  let s=d==0?2:d<=m?1:0;
+  if(was==2&&s<2&&d<20)s=2; else if(was>=1&&s==0&&d<m+40)s=1; // évite les répétitions
+  if(s>was&&!(z.ok&&s<2)){z.ok?beep(1,520):beep(s+1,880)}
+  if(s!=was)changed=true; z.state=s;
+  if(s>worst){worst=s;text=(s==2?"Vous êtes dans ":"Vous approchez de ")+z.name+(s==1?" ("+Math.round(d)+" m)":"")+(z.ok?" (autorisée)":"")}});
+ level=worst;msg=text||guide();if(changed)draw();show()}
+
+function guide(){if(!route)return "";let i=0,best=Infinity;route.forEach((p,k)=>{const d=Math.hypot(...xy(p,pos));if(d<best){best=d;i=k}});
+ const s=steps.find(s=>s.way_points[0]>i)||steps.at(-1);
+ return s?"Dans "+Math.round(Math.hypot(...xy(route[s.way_points[0]],pos)))+" m : "+s.instruction:""}
+
+async function calc(){
+ if(!pos){alert("Démarrez d'abord le suivi.");target=null;return}
+ if(!key){alert("Ajoutez votre clé OpenRouteService avec le bouton « Clé ».");return}
+ const no=zones.filter(z=>!z.ok);
+ if(no.some(z=>dist(target,z)==0)){alert("La destination est dans une zone interdite. Autorisez la zone ou choisissez un autre point.");return stop()}
+ const polys=no.filter(z=>dist(pos,z)>0).map(z=>{
+  const pts=z.c?Array.from({length:16},(_,i)=>{const a=i*Math.PI/8,r=(z.r+10)/Math.cos(Math.PI/16);return[z.c[0]+r*Math.sin(a)/110540,z.c[1]+r*Math.cos(a)/(111320*Math.cos(z.c[0]*Math.PI/180))]}):z.ring;
+  const ring=pts.map(p=>[p[1],p[0]]);ring.push(ring[0]);return[ring]});
+ const body={coordinates:[[pos[1],pos[0]],[target[1],target[0]]],language:"fr"};
+ if(polys.length)body.options={avoid_polygons:{type:"MultiPolygon",coordinates:polys}};
+ last=Date.now();const id=++trip;
+ try{const r=await fetch("https://api.heigit.org/openrouteservice/v2/directions/"+profile+"/geojson",{method:"POST",headers:{Authorization:key,"Content-Type":"application/json"},body:JSON.stringify(body)});
+  const j=await r.json();if(!r.ok)throw Error(j.error?.message||j.error||r.status);
+  if(id!=trip)return;
+  const f=j.features[0];route=f.geometry.coordinates.map(c=>[c[1],c[0]]);steps=f.properties.segments[0].steps;off=0;
+  if(line)line.remove();line=L.polyline(route,{color:"#1457d9",weight:6}).addTo(map)}
+ catch(e){if(id!=trip)return;clear();alert("Pas d'itinéraire : "+e.message)}}
+function clear(){route=null;steps=[];if(line)line.remove()}
+function stop(){trip++;target=null;clear();zones.forEach(z=>z.ok=false);store("zones",zones);draw()}
+$("stop").onclick=stop;
+
+const lock=()=>navigator.wakeLock?.request("screen").catch(()=>{});
+$("go").onclick=()=>{if(me!==undefined)return;me=null;audio=new (window.AudioContext||window.webkitAudioContext)();beep(1,660);lock();$("go").classList.add("on");
+ navigator.geolocation.watchPosition(g=>{const c=g.coords;pos=[c.latitude,c.longitude];
+  if(!me){me=L.circleMarker(pos,{radius:8,fillOpacity:1}).addTo(map);map.setView(pos,17)}else{me.setLatLng(pos);if(!tool)map.panInside(pos,{padding:[60,60]})}
+  check(c.speed||0,c.accuracy);
+  if(route&&c.accuracy<50){off=Math.min(...route.slice(1).map((b,i)=>segDist(pos,route[i],b)))>30?off+1:0;if(off>1&&Date.now()-last>10000)calc()}
+ },e=>{msg="Position indisponible : "+e.message;show()},{enableHighAccuracy:true,maximumAge:1000})};
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&me!==undefined){lock();audio.resume()}});
+$("mode").onclick=()=>{const m={"foot-walking":["cycling-regular","À vélo"],"cycling-regular":["driving-car","En voiture"],"driving-car":["foot-walking","À pied"]}[profile];profile=m[0];$("mode").textContent=m[1];if(target)calc()};
+$("key").onclick=()=>{const v=prompt("Clé API OpenRouteService",key);if(v!==null){key=v.trim();store("key",key)}};
+$("save").onclick=()=>{const v=prompt("Copiez ce texte pour sauvegarder vos zones, ou collez une sauvegarde pour les restaurer.",JSON.stringify(zones));
+ if(v&&v!==JSON.stringify(zones))try{const z=JSON.parse(v);if(!Array.isArray(z)||!z.every(x=>x.c||x.ring))throw 0;zones=z;store("zones",zones);draw()}catch{alert("Sauvegarde illisible.")}};
+draw();
+</script></body></html>
