@@ -53,15 +53,16 @@ const points=z=>z.at?[z.at,z.aim]:z.c?[z.c]:z.line||z.ring;
 const offset=(o,x,y)=>[o[0]+y/110540,o[1]+x/(111320*Math.cos(o[0]*Math.PI/180))];
 function sector(z){const[x,y]=xy(z.aim,z.at),r=Math.max(5,Math.hypot(x,y)),b=Math.atan2(y,x),w=z.angle*Math.PI/180;
  z.ring=[z.at,...Array.from({length:9},(_,i)=>{const a=b-w/2+w*i/8;return offset(z.at,r*Math.cos(a),r*Math.sin(a))})]}
+function reach(z,r){const[x,y]=xy(z.aim,z.at),b=Math.atan2(y,x);z.aim=offset(z.at,r*Math.cos(b),r*Math.sin(b));sector(z)}
 function orient(z,at,aim){delete z.c;delete z.r;Object.assign(z,{at,aim,angle:z.angle||70});sector(z)}
 function changed(){store("zones",zones);draw()}
 function tap(s,z){s.addTo(layer).on("click",e=>{if(tool){map.fire("click",e);return}L.DomEvent.stop(e);if(!edit)menu(z,e.latlng||s.getLatLng())})}
 function draw(){layer.clearLayers();zones.forEach(z=>{
- const col=z.safe?"#1e8a44":z.ok?"#d98200":"#c6283d",o={color:col,fillOpacity:z.state==2?.55:.25};
+ const col=z.safe?"#1e8a44":z.ok?"#d98200":z.color||"#c6283d",o={color:col,fillOpacity:z.state==2?.55:.25};
  if(z.line)tap(L.polyline(z.line,{color:col,weight:10,opacity:z.state==2?1:.65}),z);
  else if(!z.info)tap(z.c?L.circle(z.c,{...o,radius:z.r}):L.polygon(z.ring,o),z);
  const k=z.info?z.kind:z.cam?"cam":null;
- if(k&&edit!==z)tap(L.marker(z.c||z.at,{icon:L.divIcon({html:icons[k],className:"ico",iconSize:[26,26]})}),z)})}
+ if(k&&edit!==z)tap(L.marker(z.c||z.at,{icon:L.divIcon({html:z.color?icons[k].replace('fill="#222"','fill="'+z.color+'"'):icons[k],className:"ico",iconSize:[26,26]})}),z)})}
 function drawEdit(){editor?.remove();editor=L.layerGroup().addTo(map);const pts=points(edit);
  pts.forEach((pt,i)=>{const h=L.marker(pt,{draggable:true}).addTo(editor);
   h.on("dragend",()=>{const q=h.getLatLng(),v=[q.lat,q.lng];if(edit.at){i?edit.aim=v:(edit.aim=[edit.aim[0]+v[0]-edit.at[0],edit.aim[1]+v[1]-edit.at[1]],edit.at=v);sector(edit)}else if(edit.c)edit.c=v;else pts[i]=v;changed();drawEdit()});
@@ -72,8 +73,11 @@ function menu(z,at){const box=document.createElement("div"),h=document.createEle
  if(!z.info&&!z.safe){add(z.ok?"Interdire à nouveau":"Autoriser cette fois",()=>{z.ok=!z.ok;z.state=0});
   add("Changer la marge",()=>{const v=prompt("Marge d'alerte en mètres (vide = selon la vitesse)",z.m??"");if(v!==null)z.m=v.trim()===""?null:Math.max(0,+v||0)})}
  if(z.cam&&z.at){add("Changer l'angle de vue",()=>{const a=+prompt("Angle de vue en degrés (10 à 180)",z.angle);if(a>=10&&a<=180){z.angle=a;sector(z)}});
-  add("Passer en 360°",()=>{z.c=z.at;z.r=20;delete z.at;delete z.aim;delete z.ring})}
- if(z.cam&&z.c)add("Rendre orientée",()=>{orient(z,z.c,offset(z.c,0,z.r));alert("Touchez à nouveau la caméra, puis « Déplacer ou orienter ».")});
+  add("Passer en 360°",()=>{z.c=z.at;z.r=Math.round(Math.hypot(...xy(z.aim,z.at)));delete z.at;delete z.aim;delete z.ring})}
+ if(z.cam&&z.c)add("Rendre orientée",()=>{orient(z,z.c,offset(z.c,0,15));alert("Touchez à nouveau la caméra, puis « Déplacer ou orienter ».")});
+ if(z.cam){add("Changer la portée",()=>{const now=Math.round(z.at?Math.hypot(...xy(z.aim,z.at)):z.r),r=+prompt("Portée en mètres (3 à 200)",now);if(r>=3&&r<=200)z.at?reach(z,r):z.r=r});
+  const row=document.createElement("div");row.style.cssText="display:flex;gap:4px;margin:4px 0";
+  ["#c6283d","#e8710a","#f2c200","#7b2d8e","#1457d9","#222222"].forEach(c=>{const b=document.createElement("button");b.style.cssText="min-width:28px;min-height:32px;background:"+c;b.setAttribute("aria-label","Couleur "+c);b.onclick=()=>{z.color=c;map.closePopup();changed()};row.append(b)});box.append(row)}
  add(z.at?"Déplacer ou orienter":z.c?"Déplacer":"Modifier le tracé",()=>{pick(null);edit=z;$("done").hidden=false;drawEdit()});
  if(z.info)add(z.kind=="pub"?"Changer en affichage public":"Changer en publicité",()=>{z.kind=z.kind=="pub"?"aff":"pub";z.name=z.kind=="pub"?"Publicité":"Affichage public"});
  add("Renommer",()=>{z.name=prompt("Nom",z.name)||z.name});
@@ -93,8 +97,8 @@ map.on("click",e=>{const p=[e.latlng.lat,e.latlng.lng];
  else if(labels[tool]){draft.push(p);draftLine.setLatLngs(draft);if(draft.length>=(tool=="poly"?3:2))$(tool).textContent="Terminer"}
  else if(tool=="ad"||tool=="board"){const pub=tool=="ad";zones.push({c:p,info:true,kind:pub?"pub":"aff",name:pub?"Publicité":"Affichage public"});changed()}
  else if(tool=="fix"){if(!draft.length){draft=[p];$("info").textContent="Touchez maintenant l'endroit visé par la caméra."}
-  else{const z={cam:true,m:20,name:"Caméra orientée"};orient(z,draft[0],p);draft=[];zones.push(z);changed();show();if(target)calc()}}
- else if(tool=="cam"){zones.push({c:p,r:20,m:20,cam:true,name:"Caméra"});changed();if(target)calc()}
+  else{const z={cam:true,m:20,name:"Caméra orientée"};orient(z,draft[0],p);reach(z,15);draft=[];zones.push(z);changed();show();if(target)calc()}}
+ else if(tool=="cam"){zones.push({c:p,r:15,m:20,cam:true,name:"Caméra"});changed();if(target)calc()}
  else if(tool=="dest"){target=p;pick(null);calc()}});
 
 function beep(n,f){if(!audio)return;for(let i=0;i<n;i++){const o=audio.createOscillator(),t=audio.currentTime+i*.35;o.frequency.value=f;o.connect(audio.destination);o.start(t);o.stop(t+.2)}}
@@ -162,9 +166,9 @@ $("imp").onclick=async()=>{if(map.getZoom()<15){alert("Zoomez sur un quartier av
   const found=(await r.json()).elements.filter(e=>!zones.some(z=>z.osm==e.type+e.id));
   if(!found.length)alert("Rien de nouveau recensé dans ce secteur.");
   else if(confirm("Ajouter "+found.length+" points ?")){found.forEach(e=>{const cam=e.tags.man_made=="surveillance";
-    const aff=e.tags.advertising=="board";zones.push({info:!cam,cam,kind:aff?"aff":"pub",osm:e.type+e.id,name:cam?"Caméra":aff?"Affichage public":"Publicité",c:[e.lat??e.center.lat,e.lon??e.center.lon],r:cam?20:15,m:20});
+    const aff=e.tags.advertising=="board";zones.push({info:!cam,cam,kind:aff?"aff":"pub",osm:e.type+e.id,name:cam?"Caméra":aff?"Affichage public":"Publicité",c:[e.lat??e.center.lat,e.lon??e.center.lon],r:15,m:20});
     const z=zones.at(-1),dir=parseFloat(e.tags["camera:direction"]??e.tags.direction);
-    if(cam&&e.tags["camera:type"]=="fixed"&&!isNaN(dir))orient(z,z.c,offset(z.c,25*Math.sin(dir*Math.PI/180),25*Math.cos(dir*Math.PI/180)))});store("zones",zones);draw();if(target)calc()}}
+    if(cam&&e.tags["camera:type"]=="fixed"&&!isNaN(dir))orient(z,z.c,offset(z.c,15*Math.sin(dir*Math.PI/180),15*Math.cos(dir*Math.PI/180)))});store("zones",zones);draw();if(target)calc()}}
  catch(e){alert("Import impossible pour le moment : "+e.message)}
  $("imp").disabled=false;$("imp").textContent="Importer"};
 draw();
