@@ -9,19 +9,23 @@ body{display:flex;flex-direction:column}#map{flex:1}
 #info.near{background:#8a5200}#info.in{background:#b3122f;font-weight:700}
 nav{display:flex;flex-wrap:wrap;gap:6px;padding:8px;padding-bottom:calc(8px + env(safe-area-inset-bottom))}
 button{flex:1;min-height:44px;border:1px solid #14324a;border-radius:8px;background:#fff;color:#14324a;font:inherit}
+#tools{display:flex;flex-wrap:wrap;gap:6px;width:100%}[hidden]{display:none!important}
+.ico{background:none;border:0}
 button.on{background:#14324a;color:#fff}
 </style></head><body>
 <div id="info">Touchez « Démarrer » pour suivre votre position.</div><div id="map"></div>
-<nav><button id="go">Démarrer</button><button id="circle">Point</button><button id="poly">Secteur</button>
-<button id="street">Rue</button><button id="panel">Panneau</button><button id="dest">Aller à</button><button id="stop">Fin du trajet</button><button id="mode">À pied</button>
-<button id="imp">Importer</button><button id="key">Clé</button><button id="save">Sauvegarder</button><button id="open">Restaurer</button><input id="file" type="file" accept=".json,application/json" hidden></nav>
+<nav><div id="tools" hidden><button id="street">Rue rouge</button><button id="safe">Rue verte</button><button id="poly">Secteur</button><button id="circle">Point</button>
+<button id="ad">Publicité</button><button id="board">Affichage</button><button id="cam">Caméra</button><button id="imp">Importer</button></div>
+<button id="done" class="on" hidden>Valider les modifications</button>
+<button id="go">Démarrer</button><button id="add">Ajouter</button><button id="dest">Aller à</button><button id="stop">Fin du trajet</button><button id="mode">À pied</button>
+<button id="key">Clé</button><button id="save">Sauvegarder</button><button id="open">Restaurer</button><input id="file" type="file" accept=".json,application/json" hidden></nav>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
 const $=id=>document.getElementById(id);
 const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
 const store=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{alert("Enregistrement impossible sur cet appareil.")}};
 let zones=load("zones",[]),key=load("key",""),profile="foot-walking";
-zones.forEach(z=>{if(z.name=="Publicité ou affichage")z.info=true});
+zones.forEach(z=>{if(z.name=="Publicité ou affichage"){z.info=true;z.kind??="pub"}if(z.info)z.kind??="pub";if(z.name=="Caméra")z.cam=true});
 let tool=null,draft=[],pos=null,target=null,route=null,steps=[],off=0,last=0,audio,msg="",level=0,trip=0;
 const map=L.map("map").setView([46.6,2.4],6);
 L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:"© OpenStreetMap"}).addTo(map);
@@ -40,32 +44,48 @@ function dist(p,z){
   if((a[0]>p[0])!=(b[0]>p[0])&&p[1]<(b[1]-a[1])*(p[0]-a[0])/(b[0]-a[0])+a[1])inside=!inside});
  return inside?0:d}
 
+const svg=b=>`<svg width="26" height="26" viewBox="0 0 26 26" stroke="#fff" stroke-width="1.5">${b}</svg>`;
+const icons={pub:svg('<path d="M2 4h22v13H2z" fill="#7b2d8e"/><path d="M7 17v7M19 17v7" stroke="#7b2d8e" stroke-width="3"/>'),
+ aff:svg('<path d="M6 2h14v18H6z" fill="#14628c"/><path d="M9 7h8M9 11h8M9 15h5"/><path d="M13 20v5" stroke="#14628c" stroke-width="3"/>'),
+ cam:svg('<path d="M3 7h14v9H3zM17 10l7-4v11l-7-4z" fill="#222"/>')};
+let edit=null,editor=null;
+const points=z=>z.c?[z.c]:z.line||z.ring;
+function changed(){store("zones",zones);draw()}
+function tap(s,z){s.addTo(layer).on("click",e=>{if(tool){map.fire("click",e);return}L.DomEvent.stop(e);if(!edit)menu(z,e.latlng||s.getLatLng())})}
 function draw(){layer.clearLayers();zones.forEach(z=>{
- const o={color:z.ok?"#d98200":"#c6283d",fillOpacity:z.state==2?.55:.25};
- if(z.info){L.circleMarker(z.c,{radius:4,color:"#555",fillOpacity:1}).addTo(layer).on("click",e=>{if(tool){map.fire("click",e);return}L.DomEvent.stop(e);menu(z,e.latlng)});return}
- const s=z.line?L.polyline(z.line,{color:o.color,weight:10,opacity:z.state==2?1:.6}):z.c?L.circle(z.c,{...o,radius:z.r}):L.polygon(z.ring,o);
- s.addTo(layer).on("click",e=>{if(tool){map.fire("click",e);return}L.DomEvent.stop(e);menu(z,e.latlng)})})}
+ const col=z.safe?"#1e8a44":z.ok?"#d98200":"#c6283d",o={color:col,fillOpacity:z.state==2?.55:.25};
+ if(z.line)tap(L.polyline(z.line,{color:col,weight:10,opacity:z.state==2?1:.65}),z);
+ else if(!z.info)tap(z.c?L.circle(z.c,{...o,radius:z.r}):L.polygon(z.ring,o),z);
+ const k=z.info?z.kind:z.cam?"cam":null;
+ if(k&&edit!==z)tap(L.marker(z.c,{icon:L.divIcon({html:icons[k],className:"ico",iconSize:[26,26]})}),z)})}
+function drawEdit(){editor?.remove();editor=L.layerGroup().addTo(map);const pts=points(edit);
+ pts.forEach((pt,i)=>{const h=L.marker(pt,{draggable:true}).addTo(editor);
+  h.on("dragend",()=>{const q=h.getLatLng(),v=[q.lat,q.lng];if(edit.c)edit.c=v;else pts[i]=v;changed();drawEdit()});
+  h.on("click",()=>{if(!edit.c&&pts.length>(edit.line?2:3)&&confirm("Supprimer ce sommet ?")){pts.splice(i,1);changed();drawEdit()}})})}
+$("done").onclick=()=>{edit=null;editor?.remove();$("done").hidden=true;changed();if(target)calc()};
 function menu(z,at){const box=document.createElement("div"),h=document.createElement("b");h.textContent=z.name;box.append(h);
- const add=(t,f)=>{const b=document.createElement("button");b.textContent=t;b.style.display="block";b.style.width="100%";b.onclick=()=>{f();map.closePopup();store("zones",zones);draw();if(target)calc()};box.append(b)};
- if(!z.info){add(z.ok?"Interdire à nouveau":"Autoriser cette fois",()=>{z.ok=!z.ok;z.state=0});
- add("Changer la marge",()=>{const v=prompt("Marge d'alerte en mètres (vide = selon la vitesse)",z.m??"");if(v!==null)z.m=v.trim()===""?null:Math.max(0,+v||0)});
- }
+ const add=(t,f)=>{const b=document.createElement("button");b.textContent=t;b.style.display="block";b.style.width="100%";b.onclick=()=>{f();map.closePopup();changed();if(target&&!edit)calc()};box.append(b)};
+ if(!z.info&&!z.safe){add(z.ok?"Interdire à nouveau":"Autoriser cette fois",()=>{z.ok=!z.ok;z.state=0});
+  add("Changer la marge",()=>{const v=prompt("Marge d'alerte en mètres (vide = selon la vitesse)",z.m??"");if(v!==null)z.m=v.trim()===""?null:Math.max(0,+v||0)})}
+ add(z.c?"Déplacer":"Modifier le tracé",()=>{pick(null);edit=z;$("done").hidden=false;drawEdit()});
+ if(z.info)add(z.kind=="pub"?"Changer en affichage public":"Changer en publicité",()=>{z.kind=z.kind=="pub"?"aff":"pub";z.name=z.kind=="pub"?"Publicité":"Affichage public"});
+ add("Renommer",()=>{z.name=prompt("Nom",z.name)||z.name});
  add("Supprimer",()=>{if(confirm("Supprimer « "+z.name+" » ?"))zones=zones.filter(x=>x!==z)});
  L.popup().setLatLng(at).setContent(box).openOn(map)}
 
+const labels={street:"Rue rouge",safe:"Rue verte",poly:"Secteur"};
 function pick(t){tool=tool==t?null:t;draft=[];draftLine.setLatLngs([]);
- ["circle","poly","street","panel","dest"].forEach(i=>$(i).classList.toggle("on",i==tool));$("poly").textContent="Secteur";$("street").textContent="Rue"}
-function addZone(z){z.name=prompt("Nom de la zone","Zone "+(zones.length+1));if(!z.name)return;zones.push(z);store("zones",zones);draw();if(target)calc()}
-$("circle").onclick=()=>pick("circle");
-$("panel").onclick=()=>pick("panel");
-$("street").onclick=()=>{if(tool=="street"&&draft.length>1){const line=draft;pick(null);addZone({line,m:20})}else pick("street")};
-$("dest").onclick=()=>pick("dest");
-$("poly").onclick=()=>{if(tool=="poly"&&draft.length>2){const ring=draft;pick(null);addZone({ring})}else pick("poly")};
+ ["circle","poly","street","safe","ad","board","cam","dest"].forEach(i=>$(i).classList.toggle("on",i==tool));for(const i in labels)$(i).textContent=labels[i]}
+function addZone(z){z.name=prompt("Nom","Zone "+(zones.length+1));if(!z.name)return;zones.push(z);changed();if(target)calc()}
+["circle","ad","board","cam","dest"].forEach(i=>$(i).onclick=()=>pick(i));
+for(const i in labels)$(i).onclick=()=>{const min=i=="poly"?3:2;
+ if(tool==i&&draft.length>=min){const d=draft;pick(null);addZone(i=="poly"?{ring:d}:i=="safe"?{line:d,safe:true}:{line:d,m:20})}else pick(i)};
+$("add").onclick=()=>{$("tools").hidden=!$("tools").hidden;$("add").classList.toggle("on");if($("tools").hidden)pick(null);map.invalidateSize()};
 map.on("click",e=>{const p=[e.latlng.lat,e.latlng.lng];
  if(tool=="circle"){const r=+prompt("Rayon de la zone interdite (mètres)","40");pick(null);if(r>0)addZone({c:p,r})}
- else if(tool=="poly"){draft.push(p);draftLine.setLatLngs(draft);$("poly").textContent=draft.length>2?"Terminer":"Secteur"}
- else if(tool=="street"){draft.push(p);draftLine.setLatLngs(draft);$("street").textContent=draft.length>1?"Terminer":"Rue"}
- else if(tool=="panel"){zones.push({c:p,info:true,name:"Panneau"});store("zones",zones);draw()}
+ else if(labels[tool]){draft.push(p);draftLine.setLatLngs(draft);if(draft.length>=(tool=="poly"?3:2))$(tool).textContent="Terminer"}
+ else if(tool=="ad"||tool=="board"){const pub=tool=="ad";zones.push({c:p,info:true,kind:pub?"pub":"aff",name:pub?"Publicité":"Affichage public"});changed()}
+ else if(tool=="cam"){zones.push({c:p,r:20,m:20,cam:true,name:"Caméra"});changed();if(target)calc()}
  else if(tool=="dest"){target=p;pick(null);calc()}});
 
 function beep(n,f){if(!audio)return;for(let i=0;i<n;i++){const o=audio.createOscillator(),t=audio.currentTime+i*.35;o.frequency.value=f;o.connect(audio.destination);o.start(t);o.stop(t+.2)}}
@@ -74,7 +94,7 @@ function show(){const el=$("info");el.className=level==2?"in":level==1?"near":""
 function check(speed,acc){
  if(acc>80){msg="Signal GPS imprécis ("+Math.round(acc)+" m) : alertes en pause.";const el=$("info");el.className="near";el.textContent=msg;return}
  let worst=0,soft=false,text="",changed=false;
- zones.filter(z=>!z.info).forEach(z=>{const d=dist(pos,z),m=z.ok?0:z.m??Math.max(30,speed*60),was=z.state||0;
+ zones.filter(z=>!z.info&&!z.safe).forEach(z=>{const d=dist(pos,z),m=z.ok?0:z.m??Math.max(30,speed*60),was=z.state||0;
   let s=d==0?2:d<=m?1:0;
   if(was==2&&s<2&&d<20)s=2; else if(was>=1&&s==0&&d<m+40)s=1; // évite les répétitions
   if(s!=was)changed=true; z.state=s;
@@ -90,7 +110,7 @@ async function calc(){
  if(!pos){alert("Démarrez d'abord le suivi.");target=null;return}
  if(!key){alert("Ajoutez votre clé OpenRouteService avec le bouton « Clé ».");return}
  const near=z=>(z.c?[z.c]:z.ring||z.line).some(p=>[0,1].every(i=>p[i]>Math.min(pos[i],target[i])-.008&&p[i]<Math.max(pos[i],target[i])+.008));
- const no=zones.filter(z=>!z.info&&!z.ok&&near(z));
+ const no=zones.filter(z=>!z.info&&!z.safe&&!z.ok&&near(z));
  if(no.some(z=>dist(target,z)==0)){alert("La destination est dans une zone interdite. Autorisez la zone ou choisissez un autre point.");return stop()}
  const shapes=z=>{
   if(z.line)return z.line.slice(1).map((b,i)=>{const a=z.line[i],[dx,dy]=xy(b,a),l=Math.hypot(dx,dy)||1,u=dx/l*8,v=dy/l*8,k=111320*Math.cos(a[0]*Math.PI/180);
@@ -133,7 +153,7 @@ $("imp").onclick=async()=>{if(map.getZoom()<15){alert("Zoomez sur un quartier av
   const found=(await r.json()).elements.filter(e=>!zones.some(z=>z.osm==e.type+e.id));
   if(!found.length)alert("Rien de nouveau recensé dans ce secteur.");
   else if(confirm("Ajouter "+found.length+" points ?")){found.forEach(e=>{const cam=e.tags.man_made=="surveillance";
-    zones.push({info:!cam,osm:e.type+e.id,name:cam?"Caméra":"Publicité ou affichage",c:[e.lat??e.center.lat,e.lon??e.center.lon],r:cam?20:15,m:20})});store("zones",zones);draw();if(target)calc()}}
+    const aff=e.tags.advertising=="board";zones.push({info:!cam,cam,kind:aff?"aff":"pub",osm:e.type+e.id,name:cam?"Caméra":aff?"Affichage public":"Publicité",c:[e.lat??e.center.lat,e.lon??e.center.lon],r:cam?20:15,m:20})});store("zones",zones);draw();if(target)calc()}}
  catch(e){alert("Import impossible pour le moment : "+e.message)}
  $("imp").disabled=false;$("imp").textContent="Importer"};
 draw();
